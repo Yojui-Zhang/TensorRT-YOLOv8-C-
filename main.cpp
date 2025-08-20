@@ -3,12 +3,17 @@
 #include "config.hpp"
 #include <chrono>
 
+#include <ros/ros.h>
+
 namespace fs = ghc::filesystem;
 
 int main(int argc, char** argv)
 {
-    if (argc != 3) {
-        fprintf(stderr, "Usage: %s [engine_path] [image_path/image_dir/video_path]\n", argv[0]);
+    ros::init(argc, argv, "pose_node");
+    ros::NodeHandle nh;
+    
+    if (argc != 4) {
+        fprintf(stderr, "Usage: %s [engine_path_pose] [engine_path_cls] [image_path/image_dir/video_path]\n", argv[0]);
         return -1;
     }
 
@@ -16,12 +21,13 @@ int main(int argc, char** argv)
     cudaSetDevice(0);
 
     const std::string engine_file_path{argv[1]};
-    const fs::path    path{argv[2]};
+    char* cls_model_path = argv[2];
+    const fs::path    path{argv[3]};
 
     std::vector<std::string> imagePathList;
     bool                     isVideo{false};
 
-    auto yolov8 = new YOLOv8(engine_file_path);
+    auto yolov8 = new YOLOv8(engine_file_path, cls_model_path);
     yolov8->make_pipe(true);
 
     if (fs::exists(path)) {
@@ -61,23 +67,12 @@ int main(int argc, char** argv)
             auto start = std::chrono::system_clock::now();
             yolov8->infer();
             auto end = std::chrono::system_clock::now();
-// =============================================================================================================================
-            // cls
-            // yolov8->postprocess_classify(objs);
-            // yolov8->draw_classify(image, res, objs, CLASS_NAMES);
-
-            // // detect
-            // yolov8->postprocess_detect(objs, score_thres, iou_thres, topk, num_labels);
-            // yolov8->draw_objects(image, res, objs, CLASS_NAMES, COLORS);
 
             // //pose
             yolov8->postprocess_pose(objs, score_thres, iou_thres, topk, num_labels);
-            yolov8->draw_pose(image, res, objs, SKELETON, KPS_COLORS, LIMB_COLORS, CLASS_NAMES, num_keypoint);
+            yolov8->draw_pose(image, res, objs, SKELETON, KPS_COLORS, LIMB_COLORS, CLASS_NAMES, CLASS_NAMES_CLASSIFY,
+                                                                     num_keypoint, CLS_MODEL_WIDTH_, CLS_MODEL_HEIGHT_);
 
-            // // seg
-            // yolov8->postprocess_seg(objs, score_thres, iou_thres, topk, seg_channels, seg_h, seg_w);
-            // yolov8->draw_seg(image, res, objs, CLASS_NAMES, COLORS, MASK_COLORS);
-// =============================================================================================================================
             auto tc = (double)std::chrono::duration_cast<std::chrono::microseconds>(end - start).count() / 1000.;
             printf("infer cost %2.4lf ms\n", tc);
             cv::imshow("result", res);
@@ -94,29 +89,19 @@ int main(int argc, char** argv)
             auto start = std::chrono::system_clock::now();
             yolov8->infer();
             auto end = std::chrono::system_clock::now();
-// =============================================================================================================================
-            // cls
-            // yolov8->postprocess_classify(objs);
-            // yolov8->draw_classify(image, res, objs, CLASS_NAMES);
-
-            // // detect
-            // yolov8->postprocess_detect(objs, score_thres, iou_thres, topk, num_labels);
-            // yolov8->draw_objects(image, res, objs, CLASS_NAMES, COLORS);
 
             // //pose
             yolov8->postprocess_pose(objs, score_thres, iou_thres, topk, num_labels);
-            yolov8->draw_pose(image, res, objs, SKELETON, KPS_COLORS, LIMB_COLORS, CLASS_NAMES, num_keypoint);
-
-            // // seg
-            // yolov8->postprocess_seg(objs, score_thres, iou_thres, topk, seg_channels, seg_h, seg_w);
-            // yolov8->draw_seg(image, res, objs, CLASS_NAMES, COLORS, MASK_COLORS);
-// =============================================================================================================================
+            yolov8->draw_pose(image, res, objs, SKELETON, KPS_COLORS, LIMB_COLORS, CLASS_NAMES, CLASS_NAMES_CLASSIFY,
+                                                                     num_keypoint, CLS_MODEL_WIDTH_, CLS_MODEL_HEIGHT_);
+            
             auto tc = (double)std::chrono::duration_cast<std::chrono::microseconds>(end - start).count() / 1000.;
             printf("infer cost %2.4lf ms\n", tc);
             cv::imshow("result", res);
             cv::waitKey(0);
         }
     }
+    ros::spinOnce();
     cv::destroyAllWindows();
     delete yolov8;
     return 0;

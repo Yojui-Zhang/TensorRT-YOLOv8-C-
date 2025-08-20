@@ -7,12 +7,46 @@
 #include "common.hpp"
 #include <fstream>
 
+#include <opencv2/core/core.hpp>
+#include <opencv2/highgui/highgui.hpp>
+#include <opencv2/imgproc/imgproc.hpp>
+#include <opencv2/opencv.hpp> 
+#include <opencv2/dnn.hpp>
+#include <opencv2/core/ocl.hpp>  // OpenCL 支援
+
+using namespace std;
+using namespace cv;
 using namespace det;
 using namespace cv::dnn;
+Net net;
+
+// 裁剪偵測到的物件
+Mat cropObjects(const Mat& frame, const Object &obj, int width, int height) {
+
+    // int width = CLS_MODEL_WIDTH_;
+    // int height = CLS_MODEL_HEIGHT_;
+
+    // 取得偵測物件的邊界框
+    cv::Rect roi = obj.rect;
+
+    // 確保裁剪區域不超過影像邊界
+    roi &= Rect(0, 0, frame.cols, frame.rows);
+
+    // 裁剪影像
+    Mat croppedObject = frame(roi).clone(); // 需要 clone() 避免引用原圖
+    cv::Mat crop_image;
+
+    resize(croppedObject, crop_image, cv::Size(width, height));
+
+    return crop_image;
+
+}
+
+// =========================================================================
 
 class YOLOv8 {
 public:
-    explicit YOLOv8(const std::string& engine_file_path);
+    explicit YOLOv8(const std::string& engine_file_path, char* classify_model_path);
     ~YOLOv8();
 
     void                 make_pipe(bool warmup = true);
@@ -21,25 +55,6 @@ public:
     void                 letterbox(const cv::Mat& image, cv::Mat& out, cv::Size& size);
     void                 infer();
 
-// // =====================================================================================================
-    void postprocess_classify(std::vector<Object>& objs);
-
-    static void draw_classify(const cv::Mat&                  image,
-                             cv::Mat&                        res,
-                             const std::vector<Object>&      objs,
-                             const std::vector<std::string>& CLASS_NAMES);
-// // =====================================================================================================
-    void                 postprocess_detect(std::vector<Object>& objs,
-                                     float                score_thres = 0.25f,
-                                     float                iou_thres   = 0.65f,
-                                     int                  topk        = 100,
-                                     int                  num_labels  = 80);
-    static void          draw_objects(const cv::Mat&                                image,
-                                      cv::Mat&                                      res,
-                                      const std::vector<Object>&                    objs,
-                                      const std::vector<std::string>&               CLASS_NAMES,
-                                      const std::vector<std::vector<unsigned int>>& COLORS);
-// // =====================================================================================================
     void postprocess_pose(std::vector<Object>& objs, float score_thres = 0.25f, float iou_thres = 0.65f, int topk = 100, int num_labels  = 80);
  
     static void draw_pose(const cv::Mat&                                image,
@@ -49,22 +64,11 @@ public:
                              const std::vector<std::vector<unsigned int>>& KPS_COLORS,
                              const std::vector<std::vector<unsigned int>>& LIMB_COLORS,
                              const std::vector<std::string>&               CLASS_NAMES,
-                             const int num_keypoint);
-// =====================================================================================================
-    void                 postprocess_seg(std::vector<Object>& objs,
-                                     float                score_thres  = 0.25f,
-                                     float                iou_thres    = 0.65f,
-                                     int                  topk         = 100,
-                                     int                  seg_channels = 32,
-                                     int                  seg_h        = 160,
-                                     int                  seg_w        = 160);
-    static void          draw_seg(const cv::Mat&                                image,
-                                      cv::Mat&                                      res,
-                                      const std::vector<Object>&                    objs,
-                                      const std::vector<std::string>&               CLASS_NAMES,
-                                      const std::vector<std::vector<unsigned int>>& COLORS,
-                                      const std::vector<std::vector<unsigned int>>& MASK_COLORS);
-// =====================================================================================================
+                             const std::vector<std::string>&               CLASS_NAMES_CLASSIFY,
+                             const int num_keypoint,
+                             int cls_model_width,
+                             int cls_model_height);
+
     int                  num_bindings;
     int                  num_inputs  = 0;
     int                  num_outputs = 0;
@@ -83,8 +87,30 @@ private:
     Logger                       gLogger{nvinfer1::ILogger::Severity::kERROR};
 };
 
-YOLOv8::YOLOv8(const std::string& engine_file_path)
+YOLOv8::YOLOv8(const std::string& engine_file_path, char* classify_model_path)
 {
+
+// ==============================
+    if (cv::ocl::haveOpenCL()) {
+        cv::ocl::setUseOpenCL(true);
+        cout << "OpenCL is enabled!" << endl;
+    } else {
+        cout << "OpenCL is not supported on this device." << endl;
+    }
+
+    net = readNetFromONNX(classify_model_path);
+
+    if (net.empty()) {
+        cerr << "Failed to load ONNX model!" << endl;
+    }
+
+    // 使用 OpenCL 進行推論加速
+    net.setPreferableBackend(DNN_BACKEND_DEFAULT);  // 讓 OpenCV 自動選擇最佳後端
+    net.setPreferableTarget(DNN_TARGET_OPENCL);     // 指定使用 OpenCL 進行加速
+
+// ==============================
+
+
     std::ifstream file(engine_file_path, std::ios::binary);
     assert(file.good());
     file.seekg(0, std::ios::end);
@@ -328,145 +354,6 @@ void YOLOv8::infer()
     cudaStreamSynchronize(this->stream);
 }
 
-// ============================================ classify ============================================
-
-void YOLOv8::postprocess_classify(std::vector<Object>& objs)
-{
-    objs.clear();
-    auto num_cls = this->output_bindings[0].dims.d[1];
-
-    float* max_ptr =
-        std::max_element(static_cast<float*>(this->host_ptrs[0]), static_cast<float*>(this->host_ptrs[0]) + num_cls);
-    Object obj;
-    obj.label = std::distance(static_cast<float*>(this->host_ptrs[0]), max_ptr);
-    obj.prob  = *max_ptr;
-    objs.push_back(obj);
-}
-
-void YOLOv8::draw_classify(const cv::Mat&                  image,
-                              cv::Mat&                        res,
-                              const std::vector<Object>&      objs,
-                              const std::vector<std::string>& CLASS_NAMES)
-{
-    res = image.clone();
-    char   text[256];
-    Object obj = objs[0];
-    sprintf(text, "%s %.1f%%", CLASS_NAMES[obj.label].c_str(), obj.prob * 100);
-
-    int      baseLine   = 0;
-    cv::Size label_size = cv::getTextSize(text, cv::FONT_HERSHEY_SIMPLEX, 0.4, 1, &baseLine);
-    int      x          = 10;
-    int      y          = 10;
-
-    if (y > res.rows)
-        y = res.rows;
-
-    cv::rectangle(res, cv::Rect(x, y, label_size.width, label_size.height + baseLine), {0, 0, 255}, -1);
-    cv::putText(res, text, cv::Point(x, y + label_size.height), cv::FONT_HERSHEY_SIMPLEX, 0.4, {255, 255, 255}, 1);
-}
-
-
-
-// ============================================ detect ============================================
-
-void YOLOv8::postprocess_detect(std::vector<Object>& objs, float score_thres, float iou_thres, int topk, int num_labels)
-{
-    objs.clear();
-    int num_channels = this->output_bindings[0].dims.d[1];
-    int num_anchors  = this->output_bindings[0].dims.d[2];
-
-    auto& dw     = this->pparam.dw;
-    auto& dh     = this->pparam.dh;
-    auto& width  = this->pparam.width;
-    auto& height = this->pparam.height;
-    auto& ratio  = this->pparam.ratio;
-
-    std::vector<cv::Rect> bboxes;
-    std::vector<float>    scores;
-    std::vector<int>      labels;
-    std::vector<int>      indices;
-
-    cv::Mat output = cv::Mat(num_channels, num_anchors, CV_32F, static_cast<float*>(this->host_ptrs[0]));
-    output         = output.t();
-    for (int i = 0; i < num_anchors; i++) {
-        auto  row_ptr    = output.row(i).ptr<float>();
-        auto  bboxes_ptr = row_ptr;
-        auto  scores_ptr = row_ptr + 4;
-        auto  max_s_ptr  = std::max_element(scores_ptr, scores_ptr + num_labels);
-        float score      = *max_s_ptr;
-        if (score > score_thres) {
-            float x = *bboxes_ptr++ - dw;
-            float y = *bboxes_ptr++ - dh;
-            float w = *bboxes_ptr++;
-            float h = *bboxes_ptr;
-
-            float x0 = clamp((x - 0.5f * w) * ratio, 0.f, width);
-            float y0 = clamp((y - 0.5f * h) * ratio, 0.f, height);
-            float x1 = clamp((x + 0.5f * w) * ratio, 0.f, width);
-            float y1 = clamp((y + 0.5f * h) * ratio, 0.f, height);
-
-            int              label = max_s_ptr - scores_ptr;
-            cv::Rect_<float> bbox;
-            bbox.x      = x0;
-            bbox.y      = y0;
-            bbox.width  = x1 - x0;
-            bbox.height = y1 - y0;
-
-            bboxes.push_back(bbox);
-            labels.push_back(label);
-            scores.push_back(score);
-        }
-    }
-
-#ifdef BATCHED_NMS
-    cv::dnn::NMSBoxesBatched(bboxes, scores, labels, score_thres, iou_thres, indices);
-#else
-    cv::dnn::NMSBoxes(bboxes, scores, score_thres, iou_thres, indices);
-#endif
-
-    int cnt = 0;
-    for (auto& i : indices) {
-        if (cnt >= topk) {
-            break;
-        }
-        Object obj;
-        obj.rect  = bboxes[i];
-        obj.prob  = scores[i];
-        obj.label = labels[i];
-        objs.push_back(obj);
-        cnt += 1;
-    }
-}
-
-
-void YOLOv8::draw_objects(const cv::Mat&                                image,
-                          cv::Mat&                                      res,
-                          const std::vector<Object>&                    objs,
-                          const std::vector<std::string>&               CLASS_NAMES,
-                          const std::vector<std::vector<unsigned int>>& COLORS)
-{
-    res = image.clone();
-    for (auto& obj : objs) {
-        cv::Scalar color = cv::Scalar(COLORS[obj.label][0], COLORS[obj.label][1], COLORS[obj.label][2]);
-        cv::rectangle(res, obj.rect, color, 2);
-
-        char text[256];
-        sprintf(text, "%s %.1f%%", CLASS_NAMES[obj.label].c_str(), obj.prob * 100);
-
-        int      baseLine   = 0;
-        cv::Size label_size = cv::getTextSize(text, cv::FONT_HERSHEY_SIMPLEX, 0.4, 1, &baseLine);
-
-        int x = (int)obj.rect.x;
-        int y = (int)obj.rect.y + 1;
-
-        if (y > res.rows) {
-            y = res.rows;
-        }
-        cv::rectangle(res, cv::Rect(x, y, label_size.width, label_size.height + baseLine), {0, 0, 255}, -1);
-
-        cv::putText(res, text, cv::Point(x, y + label_size.height), cv::FONT_HERSHEY_SIMPLEX, 0.4, {255, 255, 255}, 1);
-    }
-}
 
 // ============================================ pose ============================================
 
@@ -564,15 +451,59 @@ void YOLOv8::draw_pose(const cv::Mat&                                image,
                                const std::vector<std::vector<unsigned int>>& KPS_COLORS,
                                const std::vector<std::vector<unsigned int>>& LIMB_COLORS,
                                const std::vector<std::string>&               CLASS_NAMES,
-                               const int num_keypoint)
+                               const std::vector<std::string>&               CLASS_NAMES_CLASSIFY,
+                               const int num_keypoint,
+                               int cls_model_width,
+                               int cls_model_height)
 {
     res                 = image.clone();
     const int num_point = num_keypoint;
+
+
+
+    cv::Mat crop_image(cls_model_width, cls_model_height, CV_8UC3); 
+
     for (auto& obj : objs) {
+
+        // ===================================
+        bool classify_light__ = false;
+        int traffic_class_num = 0;
+
+        if(obj.label == 4){
+
+            crop_image = cropObjects(image, obj, cls_model_width, cls_model_height);  //to crop_image
+
+            // 調整輸入大小 (根據 ONNX 模型需求)
+            Mat blob;
+            Size inputSize(cls_model_width, cls_model_height);  // 根據模型需求調整
+            blobFromImage(crop_image, blob, 1.0 / 255, inputSize, Scalar(), true, false);
+
+            // 設定模型輸入
+            net.setInput(blob);
+
+            Mat classify_output = net.forward();
+
+            // 解析結果
+            Point classId;
+            double confidence;
+            minMaxLoc(classify_output, nullptr, &confidence, nullptr, &classId);
+
+            // cout << "Predicted Class: " << CLASS_NAMES_CLASSIFY[classId.x] << ", Confidence: " << confidence << endl;
+
+            classify_light__ = true;
+            traffic_class_num = classId.x;
+
+        }
+        // ===================================
+
         cv::rectangle(res, obj.rect, {0, 0, 255}, 2);
 
         char text[256];
-        sprintf(text, "%s %.1f%%", CLASS_NAMES[obj.label].c_str(), obj.prob * 100);
+        if(classify_light__ == false){
+            sprintf(text, "%s %.1f%%", CLASS_NAMES[obj.label].c_str(), obj.prob * 100);
+        }else{
+            sprintf(text, "%s %.1f%%", CLASS_NAMES_CLASSIFY[traffic_class_num].c_str(), obj.prob * 100);
+        }
 
         int      baseLine   = 0;
         cv::Size label_size = cv::getTextSize(text, cv::FONT_HERSHEY_SIMPLEX, 0.4, 1, &baseLine);
@@ -616,163 +547,6 @@ void YOLOv8::draw_pose(const cv::Mat&                                image,
     }
 }
 
-// ============================================ seg ============================================
-
-void YOLOv8::postprocess_seg(
-    std::vector<Object>& objs, float score_thres, float iou_thres, int topk, int seg_channels, int seg_h, int seg_w)
-{
-    objs.clear();
-    auto input_h = this->input_bindings[0].dims.d[2];
-    auto input_w = this->input_bindings[0].dims.d[3];
-    int  num_channels, num_anchors, num_classes;
-    bool flag = false;
-    int  bid;
-    int  bcnt = -1;
-    for (auto& o : this->output_bindings) {
-        bcnt += 1;
-        if (o.dims.nbDims == 3) {
-            num_channels = o.dims.d[1];
-            num_anchors  = o.dims.d[2];
-            flag         = true;
-            bid          = bcnt;
-        }
-    }
-    assert(flag);
-    num_classes = num_channels - seg_channels - 4;
-
-    auto& dw     = this->pparam.dw;
-    auto& dh     = this->pparam.dh;
-    auto& width  = this->pparam.width;
-    auto& height = this->pparam.height;
-    auto& ratio  = this->pparam.ratio;
-
-    cv::Mat output = cv::Mat(num_channels, num_anchors, CV_32F, static_cast<float*>(this->host_ptrs[bid]));
-    output         = output.t();
-
-    cv::Mat protos = cv::Mat(seg_channels, seg_h * seg_w, CV_32F, static_cast<float*>(this->host_ptrs[1 - bid]));
-
-    std::vector<int>      labels;
-    std::vector<float>    scores;
-    std::vector<cv::Rect> bboxes;
-    std::vector<cv::Mat>  mask_confs;
-    std::vector<int>      indices;
-
-    for (int i = 0; i < num_anchors; i++) {
-        auto  row_ptr        = output.row(i).ptr<float>();
-        auto  bboxes_ptr     = row_ptr;
-        auto  scores_ptr     = row_ptr + 4;
-        auto  mask_confs_ptr = row_ptr + 4 + num_classes;
-        auto  max_s_ptr      = std::max_element(scores_ptr, scores_ptr + num_classes);
-        float score          = *max_s_ptr;
-        if (score > score_thres) {
-            float x = *bboxes_ptr++ - dw;
-            float y = *bboxes_ptr++ - dh;
-            float w = *bboxes_ptr++;
-            float h = *bboxes_ptr;
-
-            float x0 = clamp((x - 0.5f * w) * ratio, 0.f, width);
-            float y0 = clamp((y - 0.5f * h) * ratio, 0.f, height);
-            float x1 = clamp((x + 0.5f * w) * ratio, 0.f, width);
-            float y1 = clamp((y + 0.5f * h) * ratio, 0.f, height);
-
-            int              label = max_s_ptr - scores_ptr;
-            cv::Rect_<float> bbox;
-            bbox.x      = x0;
-            bbox.y      = y0;
-            bbox.width  = x1 - x0;
-            bbox.height = y1 - y0;
-
-            cv::Mat mask_conf = cv::Mat(1, seg_channels, CV_32F, mask_confs_ptr);
-
-            bboxes.push_back(bbox);
-            labels.push_back(label);
-            scores.push_back(score);
-            mask_confs.push_back(mask_conf);
-        }
-    }
-
-#if defined(BATCHED_NMS)
-    cv::dnn::NMSBoxesBatched(bboxes, scores, labels, score_thres, iou_thres, indices);
-#else
-    cv::dnn::NMSBoxes(bboxes, scores, score_thres, iou_thres, indices);
-#endif
-
-    cv::Mat masks;
-    int     cnt = 0;
-    for (auto& i : indices) {
-        if (cnt >= topk) {
-            break;
-        }
-        cv::Rect tmp = bboxes[i];
-        Object   obj;
-        obj.label = labels[i];
-        obj.rect  = tmp;
-        obj.prob  = scores[i];
-        masks.push_back(mask_confs[i]);
-        objs.push_back(obj);
-        cnt += 1;
-    }
-
-    if (masks.empty()) {
-        // masks is empty
-    }
-    else {
-        cv::Mat matmulRes = (masks * protos).t();
-        cv::Mat maskMat   = matmulRes.reshape(indices.size(), {seg_h, seg_w});
-
-        std::vector<cv::Mat> maskChannels;
-        cv::split(maskMat, maskChannels);
-        int scale_dw = dw / input_w * seg_w;
-        int scale_dh = dh / input_h * seg_h;
-
-        cv::Rect roi(scale_dw, scale_dh, seg_w - 2 * scale_dw, seg_h - 2 * scale_dh);
-
-        for (int i = 0; i < indices.size(); i++) {
-            cv::Mat dest, mask;
-            cv::exp(-maskChannels[i], dest);
-            dest = 1.0 / (1.0 + dest);
-            dest = dest(roi);
-            cv::resize(dest, mask, cv::Size((int)width, (int)height), cv::INTER_LINEAR);
-            objs[i].boxMask = mask(objs[i].rect) > 0.5f;
-        }
-    }
-}
-
-void YOLOv8::draw_seg(const cv::Mat&                                    image,
-                            cv::Mat&                                      res,
-                            const std::vector<Object>&                    objs,
-                            const std::vector<std::string>&               CLASS_NAMES,
-                            const std::vector<std::vector<unsigned int>>& COLORS,
-                            const std::vector<std::vector<unsigned int>>& MASK_COLORS)
-{
-    res          = image.clone();
-    cv::Mat mask = image.clone();
-    for (auto& obj : objs) {
-        int        idx   = obj.label;
-        cv::Scalar color = cv::Scalar(COLORS[idx][0], COLORS[idx][1], COLORS[idx][2]);
-        cv::Scalar mask_color =
-            cv::Scalar(MASK_COLORS[idx % 20][0], MASK_COLORS[idx % 20][1], MASK_COLORS[idx % 20][2]);
-        cv::rectangle(res, obj.rect, color, 2);
-
-        char text[256];
-        sprintf(text, "%s %.1f%%", CLASS_NAMES[idx].c_str(), obj.prob * 100);
-        mask(obj.rect).setTo(mask_color, obj.boxMask);
-
-        int      baseLine   = 0;
-        cv::Size label_size = cv::getTextSize(text, cv::FONT_HERSHEY_SIMPLEX, 0.4, 1, &baseLine);
-
-        int x = (int)obj.rect.x;
-        int y = (int)obj.rect.y + 1;
-
-        if (y > res.rows)
-            y = res.rows;
-
-        cv::rectangle(res, cv::Rect(x, y, label_size.width, label_size.height + baseLine), {0, 0, 255}, -1);
-
-        cv::putText(res, text, cv::Point(x, y + label_size.height), cv::FONT_HERSHEY_SIMPLEX, 0.4, {255, 255, 255}, 1);
-    }
-    cv::addWeighted(res, 0.5, mask, 0.8, 1, res);
-}
 
 
 #endif  // DETECT_NORMAL_YOLOV8_HPP

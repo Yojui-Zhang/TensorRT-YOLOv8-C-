@@ -5,33 +5,24 @@ cv::Mat             res, image;
 cv::Size            size = cv::Size{640, 640};
 
 // ALL
-int      num_labels  = 80;
+int      num_labels  = 7;
 
 int      topk        = 100;         
 float    score_thres = 0.25f;
-float    iou_thres   = 0.85f;
+float    iou_thres   = 0.65f;
 
 // Pose
-const int num_keypoint = 17;        
+const int num_keypoint = 15;        
 
-// Seg
-int      seg_h        = 160;        
-int      seg_w        = 160;
-int      seg_channels = 32;
+int CLS_MODEL_WIDTH_ = 128;
+int CLS_MODEL_HEIGHT_ = 42;
+
 
 const std::vector<std::string> CLASS_NAMES = {
-    "person",         "bicycle",    "car",           "motorcycle",    "airplane",     "bus",           "train",
-    "truck",          "boat",       "traffic light", "fire hydrant",  "stop sign",    "parking meter", "bench",
-    "bird",           "cat",        "dog",           "horse",         "sheep",        "cow",           "elephant",
-    "bear",           "zebra",      "giraffe",       "backpack",      "umbrella",     "handbag",       "tie",
-    "suitcase",       "frisbee",    "skis",          "snowboard",     "sports ball",  "kite",          "baseball bat",
-    "baseball glove", "skateboard", "surfboard",     "tennis racket", "bottle",       "wine glass",    "cup",
-    "fork",           "knife",      "spoon",         "bowl",          "banana",       "apple",         "sandwich",
-    "orange",         "broccoli",   "carrot",        "hot dog",       "pizza",        "donut",         "cake",
-    "chair",          "couch",      "potted plant",  "bed",           "dining table", "toilet",        "tv",
-    "laptop",         "mouse",      "remote",        "keyboard",      "cell phone",   "microwave",     "oven",
-    "toaster",        "sink",       "refrigerator",  "book",          "clock",        "vase",          "scissors",
-    "teddy bear",     "hair drier", "toothbrush"};
+    "roadlane", "car", "rider", "person", "light", "signC", "signT"};
+
+const std::vector<std::string> CLASS_NAMES_CLASSIFY = {
+    "red_light", "yellow_light", "green_light", "unknow"};
 
 const std::vector<std::vector<unsigned int>> COLORS = {
     {0, 114, 189},   {217, 83, 25},   {237, 177, 32},  {126, 47, 142},  {119, 172, 48},  {77, 190, 238},
